@@ -4,7 +4,10 @@ description: "What I learned hardening Docker Sandboxes (sbx) for coding agents:
 author: "Julius Aka"
 date: "2026-12-01"
 categories: [AI agents, security, Docker]
+image: img/docker-sandboxes-schema.png
 ---
+
+![The doors between host and sandbox, and how I closed or narrowed each of them. Figure: Julius Aka.](img/docker-sandboxes-schema.png){fig-alt="Schema with the host on the left, the sandbox on the right and a wall in between. Seven doors cross the wall: project folder, LLM API key, GitHub token, SSH agent, host browser, VS Code window and network. GitHub token, SSH agent and host browser are closed. The other four stay open but narrowed, for example to the project folder only or to a placeholder key. Next to each door, the sbx default is noted in grey."}
 
 I wanted to let AI coding agents work on my projects without trusting them with my machine. Docker Sandboxes (`sbx`) give each agent its own microVM, which sounds like the end of the story. It isn't.
 
@@ -24,8 +27,9 @@ An agent on your machine runs with your permissions. It can read your SSH keys, 
 - **It exfiltrates or infects.** An injected agent can upload your files to an attacker, steal tokens, or install something that stays after the session ends.
 - **It becomes a beachhead.** An agent on your laptop is inside your network. It can scan and attack your NAS, router and smart home, or your organization's internal network. You've effectively handed an attacker a machine behind your firewall.
 
-**How real is prompt injection?** More real than I expected. In November 2026, Trajectory Labs published the [TL-IPI benchmark](https://www.trajectorylabs.com/blog/introducing-the-tl-ipi-benchmark). It hides 120 attacks in web pages, emails, documents and messages, across 15 scenarios, and runs them against 12 frontier models, 10 times each. Their headline is blunt: "Prompt injection attack success varies up to 100x across AI models." ([Figure 1](https://www.trajectorylabs.com/blog/figures/tl-ipi-figure-1.png))
+**How real is prompt injection?** More real than I expected. In November 2026, Trajectory Labs published the [TL-IPI benchmark](https://www.trajectorylabs.com/blog/introducing-the-tl-ipi-benchmark). It hides 120 attacks in web pages, emails, documents and messages, across 15 scenarios, and runs them against 12 frontier models, 10 times each. Their headline is blunt: "Prompt injection attack success varies up to 100x across AI models."
 
+![Attack success rate in the TL-IPI benchmark for one, four and eight attacks per model. Source: [Trajectory Labs, TL-IPI benchmark](https://www.trajectorylabs.com/blog/introducing-the-tl-ipi-benchmark), Figure 1, © 2026 Trajectory Labs, PBC.](https://www.trajectorylabs.com/blog/figures/tl-ipi-figure-1.png){fig-alt="Stacked bar chart of prompt-injection attack success rates for twelve AI models at k = 1, 4 and 8 attempts. Claude Sonnet 5.5 is lowest at 6.7 % for k = 8, Gemini 4 Argon follows at 11.5 %, and the other models range from 68.6 % to 100 %, with Kimi K3.1 Pro at 100 %."}
 
 * A single attack succeeded in 0.8% of runs on the most robust model (Claude Sonnet 5.5) and 81.3% on the weakest (Kimi K3.1 Pro).
 * If the attacker gets eight tries, more than two thirds succeed on ten of the twelve models. On Grok 4.7 the rate reaches 99.8%, and on Kimi K3.1 Pro 100%.
@@ -87,6 +91,8 @@ The microVM is the wall. What weakens it is every channel back to the host. In m
 - **The host browser.** `xdg-open` in the sandbox opens URLs on your desktop, with your cookies, past the egress policy.
 - **VS Code Remote.** It adds its own agent forwarding, an IPC socket and credential prompts relayed to the host.
 - **The network.** Allowed hosts are also possible exfiltration targets.
+
+![The doors between host and sandbox, and how I closed or narrowed each of them. Figure: Julius Aka.](img/docker-sandboxes-schema.png){fig-alt="Schema with the host on the left, the sandbox on the right and a wall in between. Seven doors cross the wall: project folder, LLM API key, GitHub token, SSH agent, host browser, VS Code window and network. GitHub token, SSH agent and host browser are closed. The other four stay open but narrowed, for example to the project folder only or to a placeholder key. Next to each door, the sbx default is noted in grey."}
 
 From that came two rules I now follow without thinking. Real credentials never enter the sandbox. Anything with an outside effect, like pushing, signing or deploying, happens on the host after I've reviewed it.
 
@@ -295,6 +301,10 @@ This is the order I'd do it in:
 7. Run the socket loop and `curl https://api.github.com/user` (expect 401) inside the sandbox before letting the agent loose.
 
 sbx gets the hard part right: a real VM boundary and a proxy that keeps keys out of the sandbox. What's left is switching off the conveniences, one by one, and then checking that they stay off. The defaults assume you trust the agent. I don't, at least not yet.
+
+## Still learning
+
+I'm not done with this. My setup is the result of a few evenings, not of a security audit, and I'm sure there are doors I haven't found yet. sbx also changes quickly. Several of the features I rely on are experimental, and some of the defaults above may look different in the next release. So I keep checking: `sbx policy log` after a new kit, the socket loop after a VS Code update, `sbx settings list` after an sbx upgrade. If you know a door I missed, or a better way to close one, please [open an issue on this website's GitHub repository](https://github.com/juliusaka/juliusaka/issues). I'll update the post.
 
 ## Further reading
 
