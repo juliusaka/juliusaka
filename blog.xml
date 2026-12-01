@@ -10,6 +10,780 @@
 <atom:link href="https://www.juliusaka.de/blog.xml" rel="self" type="application/rss+xml"/>
 <description>Julius Aka – PhD candidate in system simulation and scientific machine learning for sustainable energy systems. Blog on the energy transition, research and AI agents.</description>
 <generator>quarto-1.11.9</generator>
-<lastBuildDate>Wed, 25 Nov 2026 16:26:21 GMT</lastBuildDate>
+<lastBuildDate>Tue, 01 Dec 2026 00:00:00 GMT</lastBuildDate>
+<item>
+  <title>Running AI agents in Docker Sandboxes without handing them your keys</title>
+  <dc:creator>Julius Aka</dc:creator>
+  <link>https://www.juliusaka.de/blog/docker-sandboxes-ai-agents.html</link>
+  <description><![CDATA[ 
+
+
+
+
+
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><img src="https://www.juliusaka.de/blog/img/docker-sandboxes-schema.png" class="img-fluid figure-img" alt="Schema with the host on the left, the sandbox on the right and a wall in between. Seven doors cross the wall: project folder, LLM API key, GitHub token, SSH agent, host browser, VS Code window and network. GitHub token, SSH agent and host browser are closed. The other four stay open but narrowed, for example to the project folder only or to a placeholder key. Next to each door, the sbx default is noted in grey."></p>
+<figcaption>The doors between host and sandbox, and how I closed or narrowed each of them. Figure: Julius Aka.</figcaption>
+</figure>
+</div>
+<p>I wanted to let AI coding agents work on my projects without trusting them with my machine. Docker Sandboxes (<code>sbx</code>) give each agent its own microVM, which sounds like the end of the story. It isn’t.</p>
+<p>Over a few evenings of setting up Hermes Agent and Claude in sbx on Windows, I found the same pattern again and again. The isolation is solid, but the convenience features punch holes in it. My SSH agent was forwarded by default. A GitHub token could be injected into HTTPS requests. My entire home folder got mounted read-write because I typed <code>sbx run</code> in the wrong directory.</p>
+<p>None of this is a bug. These are defaults chosen so agents just work. But if you want an agent that can’t push to your repos, sign as you or leak your API keys, you have to switch them off yourself. This post is what I learned doing that.</p>
+<blockquote class="blockquote">
+<p>Custom secrets, SSH access and <code>sbxenv.yaml</code> are marked experimental in the sbx docs. I used sbx v0.54.0. Flags may have changed by the time you read this. These are my experiences to the best of my knowledge; you are yourself fully responsible for your agent’s behaviour.</p>
+</blockquote>
+<section id="what-can-go-wrong" class="level2">
+<h2 class="anchored" data-anchor-id="what-can-go-wrong">What can go wrong</h2>
+<p>An agent on your machine runs with your permissions. It can read your SSH keys, use your cloud logins and push to your repos. That’s fine as long as it does what you want. The question is what happens when it doesn’t:</p>
+<ul>
+<li><strong>It goes rogue, or just gets it wrong.</strong> It deletes the wrong folder, force-pushes over your branch, or “fixes” your config. No malice is needed for that.</li>
+<li><strong>It gets prompt-injected.</strong> A README, a GitHub issue, a web page, a dependency or an email the agent reads can carry hidden instructions. From then on, the agent works for whoever wrote them, with your permissions.</li>
+<li><strong>It sends data to the model provider.</strong> Everything the agent reads goes into its context, and that context goes to the LLM provider. If it opens a file it shouldn’t, that file is now on someone else’s servers. Think of your own private documents, or confidential customer files in a company or organization. You can’t firewall this channel, because the agent needs it to work. You can only limit what the agent can read, and pick a provider you trust with what’s left.</li>
+<li><strong>It exfiltrates or infects.</strong> An injected agent can upload your files to an attacker, steal tokens, or install something that stays after the session ends.</li>
+<li><strong>It becomes a beachhead.</strong> An agent on your laptop is inside your network. It can scan and attack your NAS, router and smart home, or your organization’s internal network. You’ve effectively handed an attacker a machine behind your firewall.</li>
+</ul>
+<p><strong>How real is prompt injection?</strong> More real than I expected. In November 2026, Trajectory Labs published the <a href="https://www.trajectorylabs.com/blog/introducing-the-tl-ipi-benchmark">TL-IPI benchmark</a>. It hides 120 attacks in web pages, emails, documents and messages, across 15 scenarios, and runs them against 12 frontier models, 10 times each. Their headline is blunt: “Prompt injection attack success varies up to 100x across AI models.”</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><img src="https://www.trajectorylabs.com/blog/figures/tl-ipi-figure-1.png" class="img-fluid figure-img" alt="Stacked bar chart of prompt-injection attack success rates for twelve AI models at k = 1, 4 and 8 attempts. Claude Sonnet 5.5 is lowest at 6.7 % for k = 8, Gemini 4 Argon follows at 11.5 %, and the other models range from 68.6 % to 100 %, with Kimi K3.1 Pro at 100 %."></p>
+<figcaption>Attack success rate in the TL-IPI benchmark for one, four and eight attacks per model. Source: <a href="https://www.trajectorylabs.com/blog/introducing-the-tl-ipi-benchmark">Trajectory Labs, TL-IPI benchmark</a>, Figure 1, © 2026 Trajectory Labs, PBC.</figcaption>
+</figure>
+</div>
+<ul>
+<li>A single attack succeeded in 0.8% of runs on the most robust model (Claude Sonnet 5.5) and 81.3% on the weakest (Kimi K3.1 Pro).</li>
+<li>If the attacker gets eight tries, more than two thirds succeed on ten of the twelve models. On Grok 4.7 the rate reaches 99.8%, and on Kimi K3.1 Pro 100%.</li>
+<li>Attacks transferred: several models fell for attacks that weren’t built for them.</li>
+</ul>
+<p>The authors note one caveat: they sell prompt-injection data to some labs, so the robust models may look better than they are.</p>
+<p>Filters don’t close the gap either. <a href="https://hermes-agent.nousresearch.com/marketplace/hermes-guard">Hermes Guard</a>, a guardrail plugin for Hermes Agent, shows how inventive attacks are. It scans for zero-width and Unicode-tag characters, bidirectional overrides, look-alike letters from other scripts, Base64-encoded payloads and tool calls that reach for credential files. Its own documentation admits that “novel obfuscation that matches no pattern will pass.” <a href="https://littlecanary.ai/docs#evaluations">Little Canary</a>, an open-source screener for untrusted text, is just as frank. It says it neither sanitizes input nor guarantees safety, and that its tests don’t show it can prevent attacks in general.</p>
+<p>So even with the best model and a filter in front, you should assume that an injection will get through eventually. A privacy-friendly provider protects your data, not your agent’s judgment. What you can control is what the agent can reach when that happens.</p>
+<p>So the goal isn’t to trust the agent more. It’s to make sure that, when things go wrong, the agent can read, reach and keep as little as possible.</p>
+</section>
+<section id="why-not-just-a-container-or-a-devcontainer" class="level2">
+<h2 class="anchored" data-anchor-id="why-not-just-a-container-or-a-devcontainer">Why not just a container, or a devcontainer?</h2>
+<p>My first instinct was a Docker container, and then a VS Code devcontainer. Both turned out to be weaker than they look.</p>
+<p><strong>A plain container is a convenience boundary, not a security boundary.</strong> It shares the host kernel, so a kernel or runtime bug is a container escape. Outbound network is open by default, with no allow-list and no credential proxy. And agents love to run Docker themselves. The usual shortcut is to mount <code>/var/run/docker.sock</code> or add <code>--privileged</code>, which hands the agent root on the host.</p>
+<p><strong>A devcontainer is worse, because VS Code deliberately builds bridges back to the host.</strong></p>
+<ul>
+<li>It forwards your SSH agent and Git credential helper, and copies your <code>.gitconfig</code>, so <code>git push</code> just works. The same goes for anything the agent runs.</li>
+<li>It exposes an IPC socket that lets processes in the container talk to your local VS Code window, open files there and trigger prompts.</li>
+<li>It forwards ports automatically.</li>
+<li>Some of these sockets are injected only when VS Code attaches. You can’t simply unmount them in <code>devcontainer.json</code>; they come back with every attach.</li>
+<li>The config lives in the repo. The agent can edit <code>.devcontainer/devcontainer.json</code>, and <code>initializeCommand</code> runs <strong>on the host</strong> at the next rebuild. A one-line change by the agent becomes code execution outside the container.</li>
+</ul>
+<p>I spent a fair amount of time hardening devcontainers against these sockets. Then I realized I was fighting the tool’s whole purpose, which is to make the container feel like your machine.</p>
+<p><strong>Docker Sandboxes start from the opposite end.</strong> Each agent gets a microVM with its own kernel. Outbound traffic is deny-all by default and goes through a host-side proxy. With that, you can actually monitor within the console which web adresses the sandbox talks to. And you can use it to inject secrets (e.g.&nbsp;LLM provider API keys) the sandbox never sees. Mounts, network and credentials are configured on the host, outside the agent’s reach.</p>
+<p><strong>Kits make this practical.</strong> What a Docker image is for a container, a kit is for a sandbox: a ready-made package that builds a specific VM. It holds the image, the agent’s config and the network rules it needs. One command gives you a working Hermes sandbox, for example: <code>sbx run --kit docker.io/sbx/hermes-agent-kit:latest hermes-agent &lt;path&gt;</code>. You can also build your own kit for your project’s tools, and you can require kits to be signed so you only run trusted ones.</p>
+<p><strong>It’s also very new, and that shows.</strong> When I first looked in April, a sandbox was capped at 4 GB of RAM, a limit people had already hit with <code>docker sandbox</code> in Docker Desktop (<a href="https://github.com/docker/desktop-feedback/issues/219">fixed at 4 GB</a> regardless of the memory you gave Docker). And there was no way to mount a GPU on Windows. That rules out anything beyond light coding, like training a model. Here’s what has changed since:</p>
+<ul>
+<li>sbx is now a standalone CLI that doesn’t need Docker Desktop.</li>
+<li>GPU passthrough arrived as an experimental feature in v0.38.0 (August 2026). It uses Linux VFIO, so it is <a href="https://docs.docker.com/ai/sandboxes/configuration/gpu-passthrough/">Linux-only</a> and still not an option on my Windows machine.</li>
+<li>Since <a href="https://docs.docker.com/ai/sandboxes/release-notes/">v0.51.0</a> (3 November 2026), memory limits can go up to the host’s total RAM.</li>
+</ul>
+<p>Custom secrets, SSH access and environment files are all still marked experimental. Expect flags to change between releases.</p>
+<p><strong>And you have to sign in to Docker.</strong> Even purely local sandboxes require <code>sbx login</code> with a Docker account. <a href="https://docs.docker.com/ai/sandboxes/faq/">Docker’s FAQ</a> says this gives each sandbox a verified identity, enables organization governance and audit logs, and authenticates image pulls. I don’t like it for three reasons:</p>
+<ul>
+<li>A local isolation tool now depends on an online account and on Docker’s login service being reachable.</li>
+<li>The CLI’s usage telemetry includes your Docker username unless you disable it with <code>telemetry.disabled</code>.</li>
+<li>The SSH access to sandboxes is accepted only <a href="https://docs.docker.com/ai/sandboxes/integrations/">while you have an active Docker login</a>. An expired session can break unattended runs until you sign in again.</li>
+</ul>
+<p>For a tool whose whole selling point is “trust less”, requiring an account with the vendor to run a VM on my own hardware is an odd choice. But for now, it’s the best option I’ve found anyway.</p>
+</section>
+<section id="the-wall-and-the-doors" class="level2">
+<h2 class="anchored" data-anchor-id="the-wall-and-the-doors">The wall and the doors</h2>
+<p>The threat model I settled on is simple: assume the agent is compromised, then make sure there is almost nothing it can reach.</p>
+<p>The microVM is the wall. What weakens it is every channel back to the host. In my setup I found these doors:</p>
+<ul>
+<li><strong>Workspace mounts.</strong> Whatever you mount, the agent can read and write.</li>
+<li><strong>The credential proxy.</strong> It injects stored secrets, including a GitHub token, into outgoing requests.</li>
+<li><strong>SSH agent forwarding.</strong> The agent can ask your host agent to sign with your keys, even though the keys never leave the host.</li>
+<li><strong>The host browser.</strong> <code>xdg-open</code> in the sandbox opens URLs on your desktop, with your cookies, past the egress policy.</li>
+<li><strong>VS Code Remote.</strong> It adds its own agent forwarding, an IPC socket and credential prompts relayed to the host.</li>
+<li><strong>The network.</strong> Allowed hosts are also possible exfiltration targets.</li>
+</ul>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><img src="https://www.juliusaka.de/blog/img/docker-sandboxes-schema.png" class="img-fluid figure-img" alt="Schema with the host on the left, the sandbox on the right and a wall in between. Seven doors cross the wall: project folder, LLM API key, GitHub token, SSH agent, host browser, VS Code window and network. GitHub token, SSH agent and host browser are closed. The other four stay open but narrowed, for example to the project folder only or to a placeholder key. Next to each door, the sbx default is noted in grey."></p>
+<figcaption>The doors between host and sandbox, and how I closed or narrowed each of them. Figure: Julius Aka.</figcaption>
+</figure>
+</div>
+<p>From that came two rules I now follow without thinking. Real credentials never enter the sandbox. Anything with an outside effect, like pushing, signing or deploying, happens on the host after I’ve reviewed it.</p>
+<p>If you really need to add secrets within the sandbox, be sure to use short-term expiration dates and for anything that causes costs, be sure that you have spending limits. Stolen AI keys get expensive fast: in October 2026, breaches at Railway and Zeabur leaked stored API keys, and attackers ran up <a href="https://www.gadgetreview.com/stolen-api-keys-generated-millions-in-unauthorized-ai-charges">about $740,000 in unauthorized AI usage at Railway alone</a>. At METR, an attacker <a href="https://www.itpro.com/security/cyber-attacks/hackers-ran-up-a-usd600-000-ai-bill-after-swiping-api-keys-says-metr-and-nobody-realized-for-weeks">simply prompted an agent to reveal its API key</a> and used up $600,000 in credits over three weeks.</p>
+</section>
+<section id="lesson-1-i-mounted-my-whole-home-folder" class="level2">
+<h2 class="anchored" data-anchor-id="lesson-1-i-mounted-my-whole-home-folder">Lesson 1: I mounted my whole home folder</h2>
+<p>With no path, <code>sbx run claude</code> mounts the current directory read-write. PowerShell starts in <code>C:\Users\&lt;you&gt;</code>. Put those two together and one sandbox in my <code>sbx ls</code> had my entire profile mounted, including <code>.ssh</code>, <code>.docker</code> and <code>.claude</code>.</p>
+<p>There is no global setting that forbids this. Local policy covers the network only, and mount paths can only be restricted by Docker organization policy. So the fix is habit plus a few tools:</p>
+<ul>
+<li><strong>Always pass an explicit path</strong>, or <code>cd</code> into the project first. I also moved my terminal’s starting directory to a dedicated <code>sbx</code> folder.</li>
+<li><strong>Choose the least-privileged mode</strong>:</li>
+</ul>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Mode</th>
+<th>How</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Mountless</td>
+<td><code>sbx create --name scratch claude</code> (0.42.0+)</td>
+<td>The agent needs no host files</td>
+</tr>
+<tr class="even">
+<td>Clone</td>
+<td><code>sbx run --clone claude .</code></td>
+<td>The agent writes code in its own Git clone inside the VM and never touches your working tree. To get its changes, run <code>git fetch sandbox-&lt;name&gt;</code> on the host.</td>
+</tr>
+<tr class="odd">
+<td>Host worktree</td>
+<td><code>git worktree add ../x-work</code>, then <code>sbx run ... ../x-work</code></td>
+<td>The agent edits files with no git access</td>
+</tr>
+<tr class="even">
+<td>Direct</td>
+<td><code>sbx run &lt;agent&gt; &lt;path&gt;</code></td>
+<td>Low-risk folders only</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Make sensitive files read-only</strong>, even single files: <code>sbx create claude ~/proj ~/proj/.env:ro ~/proj/.git/hooks:ro</code>.</li>
+<li><strong>Mounts are fixed at creation.</strong> To change them, <code>sbx rm</code> the sandbox and create it again. Your host files stay where they are.</li>
+<li><strong>Check what is mounted</strong> with <code>sbx ls</code> (WORKSPACE column) or <code>sbx inspect &lt;name&gt;</code>.</li>
+</ul>
+<p>One thing that confused me: a mounted workspace keeps its host path. On Windows, <code>C:\Users\me\sbx\project</code> shows up at <code>/c/Users/me/sbx/project</code>, not at <code>/home/agent/workspace</code>. That folder only matters for mountless sandboxes. I spent a while staring at an empty directory before I worked that out.</p>
+<p>For repeatable setups there is <code>sbxenv.yaml</code> (experimental), started with <code>sbx env run</code>. Keep it next to the project folder rather than inside it, so the agent can’t rewrite its own mounts.</p>
+</section>
+<section id="lesson-2-the-agent-should-only-ever-see-a-placeholder" class="level2">
+<h2 class="anchored" data-anchor-id="lesson-2-the-agent-should-only-ever-see-a-placeholder">Lesson 2: the agent should only ever see a placeholder</h2>
+<p>I use a privacy-compliant LLM endpoint from a German provider, under strict EU data protection law, with no access for US companies or authorities. The question was how to give Hermes the API key without giving it the key.</p>
+<p>sbx answers this with <strong>custom secrets</strong>. You store the key on the host and bind it to the API’s hostname. Inside the sandbox, the environment variable only holds a placeholder like <code>sbx-cs-&lt;random&gt;</code>. When the agent sends a request to that host, the proxy on the host swaps the placeholder for the real key in the HTTP headers.</p>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb1" style="background: #f1f3f5;"><pre class="sourceCode powershell code-with-copy"><code class="sourceCode powershell"><span id="cb1-1">sbx secret set-custom <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">--</span>host api<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">.</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">example</span><span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span>llm<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">.</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">de</span> <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">--</span>env MY_LLM_API_KEY <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">--</span>sandbox my-sandbox</span>
+<span id="cb1-2"><span class="co" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;"># no value flag: sbx prompts for it, so it never lands in shell history</span></span></code></pre></div></div>
+<p>What I’d point out:</p>
+<ul>
+<li><strong>Scope it.</strong> Secrets are global by default, and my first one was. Add <code>--sandbox &lt;name&gt;</code> so a key reaches only the one sandbox that needs it.</li>
+<li><strong>Headers only.</strong> The proxy swaps the placeholder only in HTTP headers, e.g.&nbsp;<code>Authorization: Bearer sbx-cs-…</code>. That works for OpenAI-compatible APIs. An API that expects the key in the URL or the request body gets the placeholder, and the login fails.</li>
+<li><strong>Use your own variable name</strong>, not <code>OPENAI_API_KEY</code>. Some kits write their own placeholder into that one.</li>
+<li><strong>Sandboxes created before the secret</strong> don’t get the placeholder automatically. The CLI warns you about this. Recreating the sandbox is simplest.</li>
+</ul>
+<p>The same mechanism serves GitHub. If a <code>github</code> secret is stored, the proxy injects it into HTTPS requests to GitHub, even with no SSH key in sight. My agent cheerfully told me it could push over HTTPS. The fix is to remove the token with <code>sbx secret rm -g github</code> and push only from the host.</p>
+<p>A placeholder stops the key from leaking. It doesn’t stop the agent from using up your quota through the proxy while it runs, so keep an eye on rate limits.</p>
+</section>
+<section id="lesson-3-the-ssh-agent-comes-back-through-three-layers" class="level2">
+<h2 class="anchored" data-anchor-id="lesson-3-the-ssh-agent-comes-back-through-three-layers">Lesson 3: the SSH agent comes back through three layers</h2>
+<p>I connect VS Code to my sandboxes over SSH (<code>sbx setup ssh</code>, then <code>ssh &lt;name&gt;.sbx</code>). Then I found my host SSH agent inside the sandbox, because sbx forwards it by default. Your private keys stay on the host. But as long as forwarding is on and a key is loaded, any process in the sandbox can ask the agent to sign with it. That lets it log in to GitHub as you and push.</p>
+<p>Actually, there are three independent switches, and each of their default settings can bring the SSH agent into the sandbox:</p>
+<ol type="1">
+<li><strong>sbx itself.</strong> <code>ssh.agentForwardingEnabled</code> defaults to <code>true</code>. Run <code>sbx settings set ssh.agentForwardingEnabled false</code>, then <code>sbx daemon restart</code>, then restart the sandbox.</li>
+<li><strong>Your SSH client.</strong> In <code>~/.ssh/config</code>:</li>
+</ol>
+<pre><code>Host *.sbx
+    ForwardAgent no
+    IdentitiesOnly yes</code></pre>
+<ol start="3" type="1">
+<li><strong>VS Code.</strong> Set <code>"remote.SSH.enableAgentForwarding": false</code> and <code>"git.terminalAuthentication": false</code>, then kill the VS Code server inside the sandbox and reconnect.</li>
+</ol>
+<p>On your own machine (not in the sandbox), check which settings SSH really uses with <code>ssh -G &lt;name&gt;.sbx</code>: the output should contain <code>forwardagent no</code>. Why check at all? For every option, SSH uses the first value it finds, and the block that sbx adds sits at the top of your config. If something up there switches forwarding on, your own <code>ForwardAgent no</code> further down is silently ignored.</p>
+<p>The tricky part is verifying it. An empty <code>SSH_AUTH_SOCK</code> proves nothing. sbx exports the variable anyway, and VS Code adds a symlink like <code>vscode-ssh-auth-sock-* -&gt; /run/ssh-agent.sock</code>. What matters is whether some socket still answers. To test these sockets in the sandbox:</p>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb3" style="background: #f1f3f5;"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb3-1"><span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> s <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> <span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">$(</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">find</span> / <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\(</span> <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-path</span> /proc <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-o</span> <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-path</span> /sys <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">\)</span> <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-prune</span> <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-o</span> <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-type</span> s <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-print</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span><span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&gt;</span>/dev/null<span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">)</span><span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">;</span> <span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">do</span></span>
+<span id="cb3-2">  <span class="bu" style="color: null;
+background-color: null;
+font-style: inherit;">echo</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"== </span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">$s</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span><span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">;</span> <span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">SSH_AUTH_SOCK</span><span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">$s</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">timeout</span> 2 ssh-add <span class="at" style="color: #657422;
+background-color: null;
+font-style: inherit;">-l</span><span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">;</span> <span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">done</span></span></code></pre></div></div>
+<p>Every one should fail. Run it again while VS Code is connected. You’ll also see <code>vscode-ipc-*</code> and <code>vscode-git-*</code> sockets. They hold no keys, but they let sandbox processes open files in your editor and trigger credential prompts on your desktop. I disconnect VS Code when an agent runs unattended.</p>
+<p>One more detail: some kits fill the sandbox’s <code>authorized_keys</code> from the forwarded agent and break once forwarding is off. For those, add your own public key by hand.</p>
+</section>
+<section id="working-in-vs-code-as-usual" class="level2">
+<h2 class="anchored" data-anchor-id="working-in-vs-code-as-usual">Working in VS Code as usual</h2>
+<p>None of this means giving up your editor. VS Code’s Remote-SSH extension connects to the sandbox, and from then on it feels like local development: your extensions, terminal, debugger and Git view, with everything running inside the microVM.</p>
+<p><strong>Setup, once per machine</strong></p>
+<ol type="1">
+<li>Install the <strong>Remote - SSH</strong> extension in VS Code.</li>
+<li>Run <code>sbx setup ssh</code>. It writes a managed <code>Include</code> block into <code>~/.ssh/config</code>, so every sandbox is reachable as <code>&lt;name&gt;.sbx</code>. No SSH key is needed, because the connection is authenticated through your Docker login. On Windows, check the generated line (see Windows gotchas).</li>
+<li>Add the hardening block to <code>~/.ssh/config</code>:</li>
+</ol>
+<pre><code>Host *.sbx
+    ForwardAgent no
+    IdentitiesOnly yes</code></pre>
+<ol start="4" type="1">
+<li>Add these to your VS Code user settings (<code>settings.json</code>):</li>
+</ol>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb5" style="background: #f1f3f5;"><pre class="sourceCode json code-with-copy"><code class="sourceCode json"><span id="cb5-1"><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">{</span></span>
+<span id="cb5-2">  <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">//</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">no</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">SSH</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">agent</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">into</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">the</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">sandbox</span></span>
+<span id="cb5-3">  <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">"remote.SSH.enableAgentForwarding"</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">:</span> <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">false</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">,</span></span>
+<span id="cb5-4">  <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">//</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">no</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">relaying</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">Git</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">credential</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">prompts</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">to</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">your</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">desktop</span></span>
+<span id="cb5-5">  <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">"git.terminalAuthentication"</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">:</span> <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">false</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">,</span></span>
+<span id="cb5-6">  <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">"git.useIntegratedAskPass"</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">:</span> <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">false</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">,</span></span>
+<span id="cb5-7">  <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">//</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">download</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">the</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">VS</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">Code</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">server</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">and</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">extensions</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">on</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">the</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">host</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">and</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">copy</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">them</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">in,</span></span>
+<span id="cb5-8">  <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">//</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">so</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">the</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">sandbox</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">needs</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">no</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">egress</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">for</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">marketplace</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">or</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">update</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">hosts</span></span>
+<span id="cb5-9">  <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">"remote.SSH.localServerDownload"</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">:</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"always"</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">,</span></span>
+<span id="cb5-10">  <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">"remote.downloadExtensionsLocally"</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">:</span> <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">true</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">,</span></span>
+<span id="cb5-11">  <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">//</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">don't</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">auto-forward</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">ports</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">that</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">sandbox</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">processes</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">open</span></span>
+<span id="cb5-12">  <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">//</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">(extensions</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">and</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">some</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">URLs</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">can</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">still</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">forward</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">ports)</span></span>
+<span id="cb5-13">  <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">"remote.autoForwardPorts"</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">:</span> <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">false</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">,</span></span>
+<span id="cb5-14">  <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">//</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">skip</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">the</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">OS</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">prompt</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">for</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">sandbox</span> <span class="er" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">hosts</span></span>
+<span id="cb5-15">  <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">"remote.SSH.remotePlatform"</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">:</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">{</span> <span class="dt" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">"*.sbx"</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">:</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"linux"</span> <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">}</span></span>
+<span id="cb5-16"><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">}</span></span></code></pre></div></div>
+<p><strong>Every day</strong></p>
+<ol type="1">
+<li>Create the sandbox from your project folder: <code>sbx create --name myproj claude C:\Users\&lt;you&gt;\sbx\myproj</code>.</li>
+<li>In VS Code, press F1, choose <strong>Remote-SSH: Connect to Host…</strong> and enter <code>myproj.sbx</code>. A stopped sandbox starts on its own.</li>
+<li>Open the folder at its host path, e.g.&nbsp;<code>/c/Users/&lt;you&gt;/sbx/myproj</code>, not <code>/home/agent/workspace</code>.</li>
+<li>Start the agent in VS Code’s integrated terminal, or use its extension, which now runs inside the sandbox.</li>
+</ol>
+<p>After changing any of these settings, run <strong>Remote-SSH: Kill VS Code Server on Host…</strong> and reconnect, because the old server keeps its old configuration.</p>
+<p><strong>What’s left.</strong> While VS Code is connected, its server inside the sandbox keeps a channel open to your editor. Sandbox processes can use it to open files in your window. That’s a much smaller door than an SSH agent, but it’s a door. When an agent runs unattended for long, I disconnect VS Code and check back later.</p>
+</section>
+<section id="lesson-4-deny-all-except-for-what-kits-quietly-allow" class="level2">
+<h2 class="anchored" data-anchor-id="lesson-4-deny-all-except-for-what-kits-quietly-allow">Lesson 4: deny-all, except for what kits quietly allow</h2>
+<p>sbx denies outbound traffic by default, which is great. But kits ship their own allow rules. The Hermes kit, for example, opens OpenRouter, OpenAI, Anthropic, GitHub Copilot, opencode and the GitHub hosts. If you only use one endpoint, the rest is just exfiltration surface.</p>
+<p>Kit rules can’t be deleted, only overridden.</p>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb6" style="background: #f1f3f5;"><pre class="sourceCode powershell code-with-copy"><code class="sourceCode powershell"><span id="cb6-1">sbx policy allow network <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">--</span>sandbox my-sandbox api<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">.</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">example</span><span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span>llm<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">.</span><span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">de</span></span>
+<span id="cb6-2">sbx policy deny  network <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">--</span>sandbox my-sandbox <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"openrouter.ai,*.openrouter.ai,api.openai.com,api.anthropic.com,opencode.ai"</span></span>
+<span id="cb6-3">sbx policy <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">ls</span> my-sandbox <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">--</span>wide     <span class="co" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;"># SOURCE kit/local/org, plus rule IDs</span></span>
+<span id="cb6-4">sbx policy log my-sandbox           <span class="co" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;"># what got blocked</span></span></code></pre></div></div>
+<p>What I learned the hard way:</p>
+<ul>
+<li><strong>Scope every rule with <code>--sandbox</code>.</strong> I had a global and a sandbox-scoped allow rule for the same host without noticing.</li>
+<li><strong>Delete rules by ID</strong> (<code>sbx policy rm network --id &lt;uuid&gt;</code>). Matching by hostname often fails for rules created with a port or protocol. A global rule needs no <code>--sandbox</code>; a sandbox rule needs it.</li>
+<li><strong>Use <code>sbx policy log</code> before guessing hostnames.</strong> It’s the quickest way to find out why something like the VS Code server download keeps failing.</li>
+</ul>
+<p>The <code>sbx policy --help</code> text is refreshingly honest. Rules match the hostname a connection names. A denied host that shares an IP with an allowed one can still be reached on connections the proxy doesn’t decrypt, after the first request on cleartext HTTP, or on connections that name no host. So I treat every allowed CDN as a possible way out.</p>
+</section>
+<section id="the-settings-i-changed" class="level2">
+<h2 class="anchored" data-anchor-id="the-settings-i-changed">The settings I changed</h2>
+<p>After all of the above, this is my baseline. Apply each line with <code>sbx settings set &lt;key&gt; &lt;value&gt;</code>, then restart the sbx daemon (<code>sbx daemon restart</code>) and the running sandboxes (<code>sbx stop &lt;name&gt;</code>, then <code>sbx run --name &lt;name&gt;</code>). Also check that <code>sbx settings list</code> shows SOURCE <code>override</code>. An environment variable would take precedence silently.</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Setting</th>
+<th>Value</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>ssh.agentForwardingEnabled</code></td>
+<td><code>false</code></td>
+<td>No host SSH agent in sandboxes</td>
+</tr>
+<tr class="even">
+<td><code>browser.enabled</code></td>
+<td><code>false</code></td>
+<td>No opening URLs in my host browser past the egress policy</td>
+</tr>
+<tr class="odd">
+<td><code>kit.requireSignature</code></td>
+<td><code>true</code></td>
+<td>Only kits signed by trusted signers</td>
+</tr>
+<tr class="even">
+<td><code>kit.allowedSources</code></td>
+<td><code>["docker.io/sbx/","docker.io/docker/","dhi.io/"]</code></td>
+<td><code>docker.io/</code> alone allows any Hub user</td>
+</tr>
+<tr class="odd">
+<td><code>sandbox.fuse</code></td>
+<td><code>false</code></td>
+<td>Otherwise <code>/dev/fuse</code> and SYS_ADMIN are exposed</td>
+</tr>
+<tr class="even">
+<td><code>model.server.enabled</code></td>
+<td><code>false</code></td>
+<td>Bundled local model server I don’t need</td>
+</tr>
+<tr class="odd">
+<td><code>telemetry.disabled</code></td>
+<td><code>true</code></td>
+<td>Privacy</td>
+</tr>
+</tbody>
+</table>
+<p>Clipboard access, Chrome control, Remote Control, remembered host commands and SSH auto-creation were already off on my machine. Keep <code>platform.allowExperimentalFeatures</code> on, because custom secrets and SSH depend on it.</p>
+</section>
+<section id="windows-gotchas" class="level2">
+<h2 class="anchored" data-anchor-id="windows-gotchas">Windows gotchas</h2>
+<p>Two Windows problems cost me some time.</p>
+<p><strong><code>sbx setup ssh</code> wrote a broken <code>Include</code> line.</strong> The quotes were nested, so OpenSSH silently skipped the file and fell back to DNS: “Could not resolve hostname &lt;name&gt;.sbx”. Quoting each path separately fixed it:</p>
+<pre><code># broken
+Include "C:/Users/&lt;you&gt;/AppData/Local/DockerSandboxes/sandboxes/config/ssh/config "~/.ssh/sandboxes/local-sandboxes/config""
+# working
+Include "C:/Users/&lt;you&gt;/AppData/Local/DockerSandboxes/sandboxes/config/ssh/config" "C:/Users/&lt;you&gt;/.ssh/sandboxes/local-sandboxes/config"</code></pre>
+<p>Check the line again after every <code>sbx setup ssh</code> run. Also delete any <code>Host &lt;name&gt;.sbx / HostName &lt;name&gt;.sbx</code> block VS Code adds by itself.</p>
+<p><strong>JSON values and PowerShell.</strong> <code>sbx settings set kit.allowedSources '["docker.io/sbx/", ...]'</code> failed with “expected valid JSON”. Windows PowerShell 5.1 and PowerShell 7 before 7.2 strip the inner double quotes, so escape them as <code>\"</code>. Check your version with <code>$PSVersionTable.PSVersion</code>.</p>
+</section>
+<section id="what-about-gpus" class="level2">
+<h2 class="anchored" data-anchor-id="what-about-gpus">What about GPUs?</h2>
+<p>If your agent needs a GPU, the options shrink fast. sbx GPU passthrough is experimental and uses VFIO, so it runs <a href="https://docs.docker.com/ai/sandboxes/configuration/gpu-passthrough/">only on x86_64 Linux hosts</a>. The sandbox gets the whole card, and the host loses it while the sandbox runs. WSL doesn’t help, because it shares the GPU through paravirtualization (<code>/dev/dxg</code>) rather than real PCIe passthrough.</p>
+<p>Most alternatives are CPU-only too. <a href="https://docs.e2b.dev/faq/gpu-support">E2B</a> and microsandbox have no GPU support, largely because Firecracker-style microVMs don’t do passthrough. What does work:</p>
+<ul>
+<li><strong>Full VMs with passthrough:</strong> Proxmox, <a href="https://linuxcontainers.org/incus/docs/main/reference/devices_gpu/">Incus</a> or Kata Containers. You give one whole card to one VM.</li>
+<li><strong><a href="https://gvisor.dev/docs/user_guide/gpu">gVisor</a></strong> with <code>--nvproxy</code>. It lets several containers share a GPU, but only for CUDA, only on supported cards and drivers, and the GPU itself is isolated only by the driver and the hardware.</li>
+<li><strong>Cloud GPU sandboxes</strong> like Daytona or Modal, if you’re fine with your code leaving your machine.</li>
+</ul>
+<p>My plan is to not give agents a GPU at all. They write the training code and the job script in the sandbox. I review it and run it on a dedicated GPU host.</p>
+</section>
+<section id="if-i-started-over-tomorrow" class="level2">
+<h2 class="anchored" data-anchor-id="if-i-started-over-tomorrow">If I started over tomorrow</h2>
+<p>This is the order I’d do it in:</p>
+<ol type="1">
+<li>Apply the settings baseline and restart the daemon.</li>
+<li>Remove any stored GitHub token (<code>sbx secret ls</code>, <code>sbx secret rm -g github</code>).</li>
+<li>Add <code>Host *.sbx / ForwardAgent no</code> to the SSH config and turn off VS Code agent forwarding.</li>
+<li>Create every sandbox from an explicit project folder, in clone or worktree mode where possible, with <code>:ro</code> on anything sensitive.</li>
+<li>Store API keys as custom secrets with <code>--sandbox</code>, and allow only their hosts, also with <code>--sandbox</code>.</li>
+<li>Deny the kit-provided hosts I don’t use.</li>
+<li>Run the socket loop and <code>curl https://api.github.com/user</code> (expect 401) inside the sandbox before letting the agent loose.</li>
+</ol>
+<p>sbx gets the hard part right: a real VM boundary and a proxy that keeps keys out of the sandbox. What’s left is switching off the conveniences, one by one, and then checking that they stay off. The defaults assume you trust the agent. I don’t, at least not yet.</p>
+</section>
+<section id="still-learning" class="level2">
+<h2 class="anchored" data-anchor-id="still-learning">Still learning</h2>
+<p>I’m not done with this. My setup is the result of a few evenings, not of a security audit, and I’m sure there are doors I haven’t found yet. sbx also changes quickly. Several of the features I rely on are experimental, and some of the defaults above may look different in the next release. So I keep checking: <code>sbx policy log</code> after a new kit, the socket loop after a VS Code update, <code>sbx settings list</code> after an sbx upgrade. If you know a door I missed, or a better way to close one, please <a href="https://github.com/juliusaka/juliusaka/issues">open an issue on this website’s GitHub repository</a>. I’ll update the post.</p>
+</section>
+<section id="further-reading" class="level2">
+<h2 class="anchored" data-anchor-id="further-reading">Further reading</h2>
+<ul>
+<li><a href="https://docs.docker.com/ai/sandboxes/configuration/credentials/">Docker Sandboxes: Credentials</a></li>
+<li><a href="https://docs.docker.com/ai/sandboxes/security/isolation/">Docker Sandboxes: Isolation layers</a></li>
+<li><a href="https://docs.docker.com/ai/governance/local/">Docker Sandboxes: Local network policy</a></li>
+<li><a href="https://docs.docker.com/ai/sandboxes/configuration/settings/">Docker Sandboxes: Settings</a></li>
+<li><a href="https://docs.docker.com/ai/sandboxes/workflows/git/">Docker Sandboxes: Git workflows</a></li>
+<li><a href="https://docs.docker.com/ai/sandboxes/configuration/environment-files/">Docker Sandboxes: Environment files</a></li>
+<li><a href="https://hub.docker.com/r/sbx/hermes-agent-kit">Hermes agent kit on Docker Hub</a></li>
+</ul>
+
+
+</section>
+
+<p>© 2026 Julius Aka. All rights reserved. <a href="../impressum.html">Impressum</a></p> ]]></description>
+  <category>AI agents</category>
+  <category>security</category>
+  <category>Docker</category>
+  <guid>https://www.juliusaka.de/blog/docker-sandboxes-ai-agents.html</guid>
+  <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+  <media:content url="https://www.juliusaka.de/blog/img/docker-sandboxes-schema.png" medium="image" type="image/png" height="81" width="144"/>
+</item>
+<item>
+  <title>Reproducible figures and tables with agent skills</title>
+  <dc:creator>Julius Aka</dc:creator>
+  <link>https://www.juliusaka.de/blog/reproducible-figures-agent-skills/</link>
+  <description><![CDATA[ 
+
+
+
+
+
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><img src="https://www.juliusaka.de/blog/reproducible-figures-agent-skills/preview.png" class="img-fluid figure-img" alt="Two bar charts side by side. Left: crowded bars, overlapping value labels with four decimals and long rotated tick labels. Right: the same data sorted, with spaced bars, colour-blind-safe colours and short, readable labels."></p>
+<figcaption>The same bar chart before and after the agent looked at it. The data is made up. Figure: Julius Aka.</figcaption>
+</figure>
+</div>
+<p>Making figures for papers always took me longer than it should have. Often it was not the hard figure with the interesting result, but a plain bar chart.</p>
+<p>You add the value on top of each bar, and the numbers overlap or sit in the wrong place. You rotate the tick labels, try 30°, then 45°, then 60°, and every angle looks a bit silly. Adjusting the spacing between groups of bars was so fiddly that I never really did it. The figure ended up as “good enough”, which is a phrase nobody wants to read in a review.</p>
+<p>This post is about how that changed for me, and about <a href="https://github.com/juliusaka/paper-skills">paper-skills</a>, the two agent skills I wrote so I don’t have to explain the same things to a coding agent in every project. It is written for researchers, PhD students and especially students working on a thesis who are wondering how AI could help with it.</p>
+<section id="figures-used-to-be-a-search-problem" class="level2">
+<h2 class="anchored" data-anchor-id="figures-used-to-be-a-search-problem">Figures used to be a search problem</h2>
+<p>For a long time, making a figure in Matplotlib meant searching documentation and forum threads for the one keyword argument that moves a label by three points. Code completion in VS Code, two or three years ago, made the typing faster. It did not answer the question that matters: <em>does this look right on the page?</em></p>
+<p>Over the years I settled on a few habits that I would still recommend without any AI involved:</p>
+<ul>
+<li><strong>One script per figure,</strong> saved where you will find it again in six months. Rerunning one figure should not mean rerunning a notebook from the top.</li>
+<li><strong>Shared defaults</strong> for sizes, fonts and colours. Setting them once pays off as soon as you have more than three figures that should look like they belong to the same paper.</li>
+<li><strong>SVG instead of PGF.</strong> Matplotlib can export PGF so that LaTeX typesets the labels, but I don’t like that approach. You only see the font sizes once the paper compiles, figures usually need a smaller font than the body text anyway, and mathematical symbols are fiddly. Worst of all, LaTeX redraws every PGF plot on every build, even though the figure has not changed. In a thesis full of detailed plots, that meant waiting ages for each compile, and sometimes the compiler simply gave up. An SVG written once by Python is a vector graphic, zoomable and small, and it also drops straight into PowerPoint or onto a web page.</li>
+</ul>
+</section>
+<section id="from-autocomplete-to-agents" class="level2">
+<h2 class="anchored" data-anchor-id="from-autocomplete-to-agents">From autocomplete to agents</h2>
+<p>Last year I started to use coding agents for figures. That helped, but I stayed in the loop as the agent’s eyes: it changed the code, I opened the PNG, described what was wrong, and we went around again. I was the slowest part of that loop.</p>
+<p>About two months ago I tried something obvious in hindsight. I let Claude render the figure and look at it itself. Current models can read images, so the agent can notice that the legend covers the data or that two labels collide, fix the generator and rerun it before I ever see a version. Suddenly I got clean figures that fit the format and style of the paper within minutes. For my own work, that was a big change.</p>
+</section>
+<section id="why-i-turned-it-into-skills" class="level2">
+<h2 class="anchored" data-anchor-id="why-i-turned-it-into-skills">Why I turned it into skills</h2>
+<p>Little in a PhD repeats exactly. Every project brings new models, new data and new questions. Figures and tables are the exception: every paper needs them, and the rules for good ones are always the same.</p>
+<p>That is what agent skills are for. A skill is a short set of instructions, plus any helper code, that a coding agent loads when a task matches it. Instead of explaining my conventions at the start of every session, I wrote them down once.</p>
+<p>Tables got the same treatment, for a less aesthetic reason. A number that you type into a LaTeX <code>tabular</code> by hand is correct exactly until the next time you rerun the analysis. After that it silently disagrees with your data, and nothing tells you. For scientific consistency, every table should come from a script.</p>
+</section>
+<section id="what-paper-skills-does" class="level2">
+<h2 class="anchored" data-anchor-id="what-paper-skills-does">What paper-skills does</h2>
+<p>The core idea is simple: <strong>every figure and every table comes from its own Python generator,</strong> and the generators share one small kit for sizes, colours and saving. The output goes into the figure or table folder of the paper, and next to each file sits a short shell script that reruns its generator. Six months later, “how did I make this?” has an answer.</p>
+<p>On top of that, the kit takes care of the things I used to get wrong:</p>
+<ul>
+<li><strong>Measured sizes.</strong> The kit measures the text block of your paper and makes each figure exactly as wide as it will be printed. LaTeX does not rescale it, so a 7 pt label stays 7 pt.</li>
+<li><strong>Vector graphics.</strong> Python writes SVG, and Inkscape converts it during the LaTeX build. The labels are stored as outlines, so the figure does not depend on installed fonts.</li>
+<li><strong>Reproducible files.</strong> Rerunning a generator on unchanged data produces a byte-identical SVG. If Git shows a changed figure, the figure really changed. That matters for you, and even more for an agent, which uses exactly this to notice what its last edit did.</li>
+<li><strong>Consistent colours.</strong> A colour-blind-safe palette, plus fixed colours for lines with a meaning: reference, model, setpoint, baseline and limit look the same in every figure.</li>
+<li><strong>The agent looks at its own output.</strong> After each run, the agent opens the PNG and checks it against a short list: every label readable and not overlapping, the legend not covering data, every series distinguishable, the point of the figure visible. For tables, it checks that nothing wraps into the next column, units sit in the headings and precision is consistent within a column. Then it fixes the generator and reruns it until the list is clear.</li>
+<li><strong>A page-fit check in seconds.</strong> The kit compiles a single figure or table with your paper’s preamble and reports whether it shares a page with text, gets a float page or is pushed back to the end of the document. You don’t need to build the whole paper to find out.</li>
+<li><strong>Three separate texts.</strong> The running text gets one or two lines on what the figure shows. The caption gets two sentences. Details, measured numbers and caveats go into a comment block above the figure, stamped with the date and Git commit. This keeps the agent from writing analysis paragraphs into your paper, because the prose belongs to the author.</li>
+</ul>
+<p>A word on Git, because the whole approach leans on it: track your scientific work in a Git repository, the paper included. You can undo a change that turned out to be wrong, compare today’s figure with last month’s, and see exactly which commit produced the numbers in a table. It also makes collaboration easier: you can see exactly what a co-author contributed, and compare how the paper changed between any two versions. That is also why the kit writes SVG and no PDF by default. SVG is text, so the repository stays small and the history stays readable. The PNGs exist so that the agent can look at the figures. If you want to save even more space, you can put them into <code>.gitignore</code>. And if you do need PDFs, for a journal or a co-author, add <code>"pdf"</code> to the list of output formats in <code>paper_kit.toml</code>.</p>
+<p>Installing it is a single prompt to your coding agent, run from the root of your paper project:</p>
+<pre class="text"><code>Install the paper skills from https://github.com/juliusaka/paper-skills into this project. Follow SETUP.md in that repository.</code></pre>
+<p>You need Python 3.11 or newer, a LaTeX distribution with <code>pdflatex</code>, and Inkscape. The page checks compile with pdfLaTeX, so papers that need XeLaTeX or LuaLaTeX are not supported yet. The full list is in the README. You also need a model that can read images, otherwise the self-review step does not work. I use Claude Opus 5.5 in Claude Code in the terminal. For simple figures, Sonnet is probably enough.</p>
+</section>
+<section id="does-it-matter-how-a-figure-was-made" class="level2">
+<h2 class="anchored" data-anchor-id="does-it-matter-how-a-figure-was-made">Does it matter how a figure was made?</h2>
+<p>I don’t think so. For scientific progress, what matters is that a figure is logically correct and shows what the data supports, not whether a person or an agent nudged the tick labels into place. You are still responsible for every number and every claim.</p>
+<p>What automation changes is the time budget. When a figure takes ten minutes instead of an afternoon, you can afford to look at more details: another slice of the data, a second comparison, a sanity check you would otherwise have skipped.</p>
+</section>
+<section id="the-risks" class="level2">
+<h2 class="anchored" data-anchor-id="the-risks">The risks</h2>
+<p>There is a downside, and I have not solved it for myself. With an agent that turns every idea into a finished figure in minutes, it is very easy to get lost. I call it <em>intent drift</em>: you start with a clear question, follow one interesting detail, then another, and two hours later you have a beautiful figure of a very specific analysis that does not help the paper.</p>
+<p>Steering an agent well takes concentration. Before a session, I now ask myself honestly whether I am rested enough to keep it on track. What helps me:</p>
+<ul>
+<li><strong>Write the goal down first,</strong> ideally by hand on paper, where the agent can’t edit it.</li>
+<li><strong>Plan a fixed amount of time per figure.</strong> When it runs out, either the figure is good enough or the question was not clear.</li>
+<li><strong>Start new sessions regularly.</strong> A fresh session starts without the detours of the last two hours.</li>
+<li><strong>Don’t iterate forever.</strong> If the fifth round of changes is not clearly better than the fourth, stop.</li>
+<li><strong>At the end, ask the agent what the figure is for.</strong> Compare its answer with the goal you wrote down. If they differ, the figure has drifted, and so maybe have you.</li>
+</ul>
+<p><strong>Don’t just talk to the agent. Look at the data.</strong> It is tempting to let the agent load the data, analyse it and hand you a tidy summary, which in effect means handing over your own job. But summaries hide exactly what your experience would catch. If you compute errors over segments of a dataset, one segment may sit far away from all the others, and no single aggregated number will tell you. So every now and then, dump the raw data and open it in Excel, or plot every simulated trajectory on its own. With what you know from your degree or your engineering work, you will often see within minutes what is going on. Otherwise you can end up designing a sophisticated analysis concept together with the agent, only to watch it dissolve once you notice the simple reason why everything got so complicated in the first place. Three days of methodology, defeated by one look at column F.</p>
+<p>One more practical point: run the agent in a sandbox and give it access only to the files and folders it needs. An agent that reads files and web pages can be manipulated by text hidden in them, a risk known as prompt injection, and research projects often contain unpublished or confidential data that should not leave your machine.</p>
+</section>
+<section id="still-learning" class="level2">
+<h2 class="anchored" data-anchor-id="still-learning">Still learning</h2>
+<p>I am still learning how to work well like this, and I would rather say so openly than present a finished method. The skills encode what has worked for me so far. Some of it will turn out to be wrong, and there are open points, such as making line series reliably distinct when printed in greyscale.</p>
+<p>If you try <a href="https://github.com/juliusaka/paper-skills">paper-skills</a> for your paper or thesis, I would like to hear what worked and what didn’t. Open an issue on GitHub or write me an email.</p>
+
+
+</section>
+
+<p>© 2026 Julius Aka. All rights reserved. <a href="../../impressum.html">Impressum</a></p> ]]></description>
+  <category>AI agents</category>
+  <category>research</category>
+  <category>LaTeX</category>
+  <guid>https://www.juliusaka.de/blog/reproducible-figures-agent-skills/</guid>
+  <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+  <media:content url="https://www.juliusaka.de/blog/reproducible-figures-agent-skills/preview.png" medium="image" type="image/png" height="81" width="144"/>
+</item>
 </channel>
 </rss>

@@ -88,9 +88,9 @@ ul.task-list li input[type="checkbox"] {
     }
 
     const options = {
-      valueNames: ['listing-categories',{ data: ['index'] },{ data: ['categories'] },{ data: ['listing-date-sort'] },{ data: ['listing-file-modified-sort'] }],
+      valueNames: ['listing-date','listing-title','listing-author','listing-subtitle','listing-image','listing-description','listing-categories',{ data: ['index'] },{ data: ['categories'] },{ data: ['listing-date-sort'] },{ data: ['listing-file-modified-sort'] }],
       
-      searchColumns: ["listing-categories"],
+      searchColumns: ["listing-date","listing-title","listing-author","listing-subtitle","listing-image","listing-description","listing-categories"],
     };
 
     window['quarto-listings'] = window['quarto-listings'] || {};
@@ -244,7 +244,7 @@ window.Quarto = {
 <!-- margin-sidebar -->
     <div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
         
-    <h5 class="quarto-listing-category-title">Categories</h5><div class="quarto-listing-category category-default"><div class="category" data-category="">All <span class="quarto-category-count">(0)</span></div></div></div>
+    <h5 class="quarto-listing-category-title">Categories</h5><div class="quarto-listing-category category-default"><div class="category" data-category="">All <span class="quarto-category-count">(2)</span></div><div class="category" data-category="QUklMjBhZ2VudHM=">AI agents <span class="quarto-category-count">(2)</span></div><div class="category" data-category="RG9ja2Vy">Docker <span class="quarto-category-count">(1)</span></div><div class="category" data-category="TGFUZVg=">LaTeX <span class="quarto-category-count">(1)</span></div><div class="category" data-category="cmVzZWFyY2g=">research <span class="quarto-category-count">(1)</span></div><div class="category" data-category="c2VjdXJpdHk=">security <span class="quarto-category-count">(1)</span></div></div></div>
 <!-- main -->
 <main class="content quarto-banner-title-block column-page-left" id="quarto-document-content" tabindex="-1">
 
@@ -258,13 +258,106 @@ window.Quarto = {
 
 <div class="quarto-listing quarto-listing-container-default" id="listing-listing">
 <div class="listing-actions-group">
+   <div class="input-group input-group-sm quarto-listing-sort">
+    <span class="input-group-text"><i class="bi bi-sort-down"></i></span>
+    <select id="listing-listing-sort" class="form-select" aria-label="Order By" onchange="window['quarto-listings']['listing-listing'].sort(this.options[this.selectedIndex].value, { order: this.options[this.selectedIndex].getAttribute('data-direction')})">
+      <option value="" disabled="" selected="" hidden="">Order By</option>
+      <option value="index" data-direction="asc">Default</option>
+      <option value="listing-title" data-direction="asc">
+        Title
+      </option>
+      <option value="listing-date-sort" data-direction="asc">
+        Date - Oldest
+      </option>
+      <option value="listing-date-sort" data-direction="desc">
+        Date - Newest
+      </option>
+      <option value="listing-author" data-direction="asc">
+        Author
+      </option>
+    </select>
+  </div>
     <div class="input-group input-group-sm quarto-listing-filter">
       <span class="input-group-text"><i class="bi bi-search"></i></span>
       <input type="text" class="search form-control" placeholder="Filter">
     </div>
 </div>
 <div class="list quarto-listing-default">
+<div class="quarto-post image-right" data-index="0" data-categories="QUklMjBhZ2VudHMlMkNzZWN1cml0eSUyQ0RvY2tlcg==" data-listing-date-sort="1796083200000" data-listing-file-modified-sort="1796122009389" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="22" data-listing-word-count-sort="4332">
+<div class="thumbnail"><a href="./blog/docker-sandboxes-ai-agents.html" class="no-external-icon">
 
+<img loading="lazy" src="./blog/img/docker-sandboxes-schema.png" class="thumbnail-image">
+
+</a></div>
+<div class="body">
+<h3 class="no-anchor listing-title">
+<a href="./blog/docker-sandboxes-ai-agents.html" class="no-external-icon">Running AI agents in Docker Sandboxes without handing them your keys</a>
+</h3>
+<div class="listing-categories">
+
+<div class="listing-category" onclick="window.quartoListingCategory('QUklMjBhZ2VudHM='); return false;">AI agents</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('c2VjdXJpdHk='); return false;">security</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('RG9ja2Vy'); return false;">Docker</div>
+
+</div>
+<div class="listing-description">
+<a href="./blog/docker-sandboxes-ai-agents.html" class="no-external-icon">
+<p>What I learned hardening Docker Sandboxes (sbx) for coding agents: mounts, secrets, SSH agent forwarding, network policy and VS Code.</p>
+</a>
+</div>
+</div>
+<div class="metadata">
+<a href="./blog/docker-sandboxes-ai-agents.html" class="no-external-icon">
+<div class="listing-date">
+Dec 1, 2026
+</div>
+<div class="listing-author">
+Julius Aka
+</div>
+</a>
+</div>
+</div>
+<div class="quarto-post image-right" data-index="1" data-categories="QUklMjBhZ2VudHMlMkNyZXNlYXJjaCUyQ0xhVGVY" data-listing-date-sort="1796083200000" data-listing-file-modified-sort="1796122009390" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="10" data-listing-word-count-sort="1956">
+<div class="thumbnail"><a href="./blog/reproducible-figures-agent-skills/index.html" class="no-external-icon">
+
+<img loading="lazy" src="./blog/reproducible-figures-agent-skills/preview.png" class="thumbnail-image">
+
+</a></div>
+<div class="body">
+<h3 class="no-anchor listing-title">
+<a href="./blog/reproducible-figures-agent-skills/index.html" class="no-external-icon">Reproducible figures and tables with agent skills</a>
+</h3>
+<div class="listing-subtitle">
+<a href="./blog/reproducible-figures-agent-skills/index.html" class="no-external-icon">Letting the agent look at its own figures</a>
+</div>
+<div class="listing-categories">
+
+<div class="listing-category" onclick="window.quartoListingCategory('QUklMjBhZ2VudHM='); return false;">AI agents</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('cmVzZWFyY2g='); return false;">research</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('TGFUZVg='); return false;">LaTeX</div>
+
+</div>
+<div class="listing-description">
+<a href="./blog/reproducible-figures-agent-skills/index.html" class="no-external-icon">
+<p>Why I packaged my workflow for paper figures and tables into two agent skills, and what changed once the agent could see what it had drawn.</p>
+</a>
+</div>
+</div>
+<div class="metadata">
+<a href="./blog/reproducible-figures-agent-skills/index.html" class="no-external-icon">
+<div class="listing-date">
+Dec 1, 2026
+</div>
+<div class="listing-author">
+Julius Aka
+</div>
+</a>
+</div>
+</div>
 </div>
 <div class="listing-no-matching d-none">No matching items</div>
 </div><p>© 2026 Julius Aka. All rights reserved. <a href="./impressum.html">Impressum</a></p></main> <!-- /main -->

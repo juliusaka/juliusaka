@@ -15,3 +15,10 @@
 	flex-direction: column;
 	justify-content: center;
 }
+
+/* wrap plain-text code blocks (```text), e.g. long prompts */
+pre.text,
+pre.text code {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}

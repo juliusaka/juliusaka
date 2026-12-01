@@ -1,11 +1,16 @@
 [
   {
     "listing": "/blog.html",
-    "items": []
+    "items": [
+      "/blog/docker-sandboxes-ai-agents.html",
+      "/blog/reproducible-figures-agent-skills/index.html"
+    ]
   },
   {
     "listing": "/index.html",
     "items": [
+      "/blog/docker-sandboxes-ai-agents.html",
+      "/blog/reproducible-figures-agent-skills/index.html",
       "/blog_ger/energiesystem_der_zukunft_una.html",
       "/blog_ger/energiesystem_der_zukunft.html"
     ]
