@@ -25,7 +25,7 @@ listing:
     - blog_ger
   sort: "date desc"
   type: grid
-  max-items: 2
+  max-items: 3
   fields: [image, date, title, subtitle, description]
   feed: false
 ---
