@@ -72,7 +72,7 @@ What automation changes is the time budget. When a figure takes ten minutes inst
 
 ## The risks
 
-There is a downside, and I have not solved it for myself. With an agent that turns every idea into a finished figure in minutes, it is very easy to get lost. I call it *intent drift*: you start with a clear question, follow one interesting detail, then another, and two hours later you have a beautiful figure of a very specific analysis that does not help the paper.
+There is a downside, and I have not solved it for myself. With an agent that turns every idea into a finished figure in minutes, it is very easy to get lost. The term for this is *intent drift*: you start with a clear question, follow one interesting detail, then another, and two hours later you have a beautiful figure of a very specific analysis that does not help the paper.
 
 Steering an agent well takes concentration. Before a session, I now ask myself honestly whether I am rested enough to keep it on track. What helps me:
 
@@ -84,7 +84,7 @@ Steering an agent well takes concentration. Before a session, I now ask myself h
 
 **Don't just talk to the agent. Look at the data.** It is tempting to let the agent load the data, analyse it and hand you a tidy summary, which in effect means handing over your own job. But summaries hide exactly what your experience would catch. If you compute errors over segments of a dataset, one segment may sit far away from all the others, and no single aggregated number will tell you. So every now and then, dump the raw data and open it in Excel, or plot every simulated trajectory on its own. With what you know from your degree or your engineering work, you will often see within minutes what is going on. Otherwise you can end up designing a sophisticated analysis concept together with the agent, only to watch it dissolve once you notice the simple reason why everything got so complicated in the first place. Three days of methodology, defeated by one look at column F.
 
-One more practical point: run the agent in a sandbox and give it access only to the files and folders it needs. An agent that reads files and web pages can be manipulated by text hidden in them, a risk known as prompt injection, and research projects often contain unpublished or confidential data that should not leave your machine.
+One more practical point: [run the agent in a sandbox](https://www.juliusaka.de/blog/docker-sandboxes-ai-agents.html) and give it access only to the files and folders it needs. An agent that reads files and web pages can be manipulated by text hidden in them, a risk known as prompt injection, and research projects often contain unpublished or confidential data that should not leave your machine.
 
 ## Still learning
 
